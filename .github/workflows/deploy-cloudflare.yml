@@ -2,11 +2,14 @@ name: 🚀 Deploy freemail to Cloudflare Workers
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
     paths:
+      - ".github/workflows/deploy-cloudflare.yml"
       - "src/**"
       - "public/**"
       - "wrangler.toml"
+      - "package*.json"
+      - "d1-init.sql"
   workflow_dispatch:
 
 jobs:
@@ -91,49 +94,95 @@ jobs:
           # 替换 R2 bucket 名称
           sed -i "s/^[[:space:]]*bucket_name = .*/bucket_name = \"${R2_BUCKET_NAME}\"/" "$CONFIG_FILE"
 
+          set_config_var() {
+            local key="$1"
+            local value="$2"
+            if [ -z "$value" ]; then
+              return 0
+            fi
+            KEY="$key" VALUE="$value" python3 - "$CONFIG_FILE" <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          key = os.environ["KEY"]
+          value = os.environ["VALUE"].replace("\\", "\\\\").replace('"', '\\"')
+          assignment = f'{key}="{value}"'
+          lines = path.read_text().splitlines()
+
+          def is_header(line):
+              stripped = line.strip()
+              return stripped.startswith("[") and stripped.endswith("]")
+
+          vars_start = next((i for i, line in enumerate(lines) if line.strip() == "[vars]"), None)
+          if vars_start is None:
+              insert_at = next((i for i, line in enumerate(lines) if line.strip().startswith("[[")), len(lines))
+              lines[insert_at:insert_at] = ["[vars]", assignment, ""]
+          else:
+              vars_end = next((i for i in range(vars_start + 1, len(lines)) if is_header(lines[i])), len(lines))
+              for i in range(vars_start + 1, vars_end):
+                  if lines[i].lstrip().startswith(f"{key}="):
+                      lines[i] = assignment
+                      break
+              else:
+                  lines.insert(vars_end, assignment)
+
+          path.write_text("\n".join(lines) + "\n")
+          PY
+          }
+
+          remove_config_var() {
+            local key="$1"
+            KEY="$key" python3 - "$CONFIG_FILE" <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          path = Path(sys.argv[1])
+          key = os.environ["KEY"]
+          lines = path.read_text().splitlines()
+          lines = [line for line in lines if not line.lstrip().startswith(f"{key}=")]
+          path.write_text("\n".join(lines) + "\n")
+          PY
+          }
+
           # 注入环境变量（如果设置了的话）
-          if [ -n "$ADMIN_NAME" ]; then
-            sed -i "s|^ADMIN_NAME=.*|ADMIN_NAME=\"${ADMIN_NAME}\"|" "$CONFIG_FILE"
-          fi
+          set_config_var "ADMIN_NAME" "$ADMIN_NAME"
+          set_config_var "ADMIN_PASSWORD" "$ADMIN_PASSWORD"
+          set_config_var "JWT_TOKEN" "$JWT_TOKEN"
+          set_config_var "SESSION_EXPIRE_DAYS" "$SESSION_EXPIRE_DAYS"
+          set_config_var "MAIL_DOMAIN" "$MAIL_DOMAIN"
 
-          if [ -n "$ADMIN_PASSWORD" ]; then
-            sed -i "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=\"${ADMIN_PASSWORD}\"|" "$CONFIG_FILE"
-          fi
-
-          # GUEST_PASSWORD: 如果未设置则从配置中删除
+          # GUEST_PASSWORD: 如果未设置则从配置中删除，保持 guest 关闭
           GUEST_PASSWORD="${{ secrets.GUEST_PASSWORD || vars.GUEST_PASSWORD }}"
           if [ -n "$GUEST_PASSWORD" ]; then
-            sed -i "s|^GUEST_PASSWORD=.*|GUEST_PASSWORD=\"${GUEST_PASSWORD}\"|" "$CONFIG_FILE"
+            set_config_var "GUEST_PASSWORD" "$GUEST_PASSWORD"
           else
-            sed -i '/^GUEST_PASSWORD=/d' "$CONFIG_FILE"
+            remove_config_var "GUEST_PASSWORD"
           fi
 
-          if [ -n "$JWT_TOKEN" ]; then
-            sed -i "s|^JWT_TOKEN=.*|JWT_TOKEN=\"${JWT_TOKEN}\"|" "$CONFIG_FILE"
-          fi
+          remove_config_var "JWT_TOKENGUEST_PASSWORD"
 
-          # JWT_TOKENGUEST_PASSWORD: 如果未设置则从配置中删除
-          JWT_TOKENGUEST_PASSWORD="${{ secrets.JWT_TOKENGUEST_PASSWORD || vars.JWT_TOKENGUEST_PASSWORD }}"
-          if [ -n "$JWT_TOKENGUEST_PASSWORD" ]; then
-            sed -i "s|^JWT_TOKENGUEST_PASSWORD=.*|JWT_TOKENGUEST_PASSWORD=\"${JWT_TOKENGUEST_PASSWORD}\"|" "$CONFIG_FILE"
-          else
-            sed -i '/^JWT_TOKENGUEST_PASSWORD=/d' "$CONFIG_FILE"
-          fi
-
-          if [ -n "$SESSION_EXPIRE_DAYS" ]; then
-            sed -i "s|^SESSION_EXPIRE_DAYS=.*|SESSION_EXPIRE_DAYS=\"${SESSION_EXPIRE_DAYS}\"|" "$CONFIG_FILE"
-          fi
-
-          if [ -n "$MAIL_DOMAIN" ]; then
-            sed -i "s|^MAIL_DOMAIN=.*|MAIL_DOMAIN=\"${MAIL_DOMAIN}\"|" "$CONFIG_FILE"
-          fi
-
-          # RESEND_API_KEY: 如果未设置则从配置中删除
           RESEND_API_KEY="${{ secrets.RESEND_API_KEY || vars.RESEND_API_KEY }}"
           if [ -n "$RESEND_API_KEY" ]; then
-            sed -i "s|^RESEND_API_KEY=.*|RESEND_API_KEY=\"${RESEND_API_KEY}\"|" "$CONFIG_FILE"
+            set_config_var "RESEND_API_KEY" "$RESEND_API_KEY"
           else
-            sed -i '/^RESEND_API_KEY=/d' "$CONFIG_FILE"
+            remove_config_var "RESEND_API_KEY"
+          fi
+
+          SENDFLARE_API_KEY="${{ secrets.SENDFLARE_API_KEY || vars.SENDFLARE_API_KEY }}"
+          if [ -n "$SENDFLARE_API_KEY" ]; then
+            set_config_var "SENDFLARE_API_KEY" "$SENDFLARE_API_KEY"
+          else
+            remove_config_var "SENDFLARE_API_KEY"
+          fi
+
+          CYBERPERSONS_API_KEY="${{ secrets.CYBERPERSONS_API_KEY || vars.CYBERPERSONS_API_KEY }}"
+          if [ -n "$CYBERPERSONS_API_KEY" ]; then
+            set_config_var "CYBERPERSONS_API_KEY" "$CYBERPERSONS_API_KEY"
+          else
+            remove_config_var "CYBERPERSONS_API_KEY"
           fi
 
           echo "✅ Config generated."
