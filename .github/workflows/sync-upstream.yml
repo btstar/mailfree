@@ -7,32 +7,60 @@ on:
   # 允许在 GitHub Actions 页面手动点击运行
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-master
+  cancel-in-progress: false
+
 jobs:
   sync_with_upstream:
-    name: 🔄 Sync main with upstream latest
+    name: 🔄 Sync master with upstream latest
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: 🚚 Checkout target repo
         uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
 
       - name: 🔄 Sync Upstream
-        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4
-        with:
-          # 上游仓库的名称
-          upstream_sync_repo: idinging/freemail
-          # 上游想要同步的分支
-          upstream_sync_branch: master
-          # 自己仓库要被更新的分支
-          target_sync_branch: master
-          # 自动注入的 GitHub Token（需要赋予 Actions 读写权限）
-          target_repo_token: ${{ secrets.GITHUB_TOKEN }}
-          
-          # 设为 false 表示真正执行同步（如果设为 true 则只测试不推送）
-          test_mode: false
-
-      - name: ❌ 通知同步失败 / Check for Failure
-        if: failure()
+        shell: bash
+        env:
+          UPSTREAM_REPOSITORY: https://github.com/idinging/freemail.git
         run: |
-          echo "❌ 同步失败！通常是因为你本地修改的文件与上游产生了冲突（Merge Conflicts）。"
-          echo "请在本地拉取代码并手动解决冲突后再次推送。"
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch --no-tags origin master
+          git merge --ff-only origin/master
+          git remote add upstream "$UPSTREAM_REPOSITORY"
+          # 拉取完整历史，避免按时间截断后丢失共同祖先。
+          git fetch --no-tags upstream master:refs/remotes/upstream/master
+
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "✅ 已包含上游最新提交，无需同步。"
+            echo "已包含上游最新提交：$(git rev-parse upstream/master)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if ! git merge-base HEAD upstream/master > /dev/null; then
+            echo "::error::两库没有共同祖先，请检查上游仓库和分支配置。"
+            exit 1
+          fi
+
+          if ! git merge --no-ff -m "同步：合并 freemail 上游最新更新" upstream/master; then
+            echo "::error::上游合并失败，请检查以上 Git 错误；存在冲突时需人工解决。"
+            git diff --name-only --diff-filter=U
+            git merge --abort
+            exit 1
+          fi
+
+          # 普通推送保留目标仓库历史；远端有并发更新时安全失败。
+          git push origin HEAD:master
+          echo "已同步上游提交：$(git rev-parse upstream/master)" >> "$GITHUB_STEP_SUMMARY"
