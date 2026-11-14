@@ -43,9 +43,9 @@ export async function handleEmailEvent(message, env, ctx) {
     const mailboxForwardTo = await getForwardTarget(DB, normalizedAddr);
     let result;
     if (mailboxForwardTo) {
-      result = forwardByMailboxConfig(message, mailboxForwardTo, ctx);
+      result = await forwardByMailboxConfig(message, mailboxForwardTo, ctx);
     } else {
-      result = forwardByLocalPart(message, localPart, ctx, env);
+      result = await forwardByLocalPart(message, localPart, ctx, env);
     }
     if (result.hasTarget && !result.forwarded) {
       message.setReject('Forward failed');
